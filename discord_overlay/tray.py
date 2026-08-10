@@ -3,10 +3,11 @@ from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 
 class TrayIcon(QSystemTrayIcon):
-    def __init__(self, overlay, config: dict):
+    def __init__(self, overlay, config: dict, rpc):
         super().__init__()
         self._overlay = overlay
         self._config = config
+        self._rpc = rpc
 
         icon = QIcon.fromTheme("discord", QIcon.fromTheme("audio-headphones"))
         self.setIcon(icon)
@@ -39,6 +40,12 @@ class TrayIcon(QSystemTrayIcon):
 
         self._screen_menu = menu.addMenu("Screen")
         self._screen_menu.aboutToShow.connect(self._populate_screens)
+
+        menu.addSeparator()
+
+        reset_action = QAction("Reset Connection", menu)
+        reset_action.triggered.connect(self._rpc.force_reconnect)
+        menu.addAction(reset_action)
 
         menu.addSeparator()
 

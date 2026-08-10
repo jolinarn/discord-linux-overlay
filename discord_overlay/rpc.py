@@ -38,11 +38,24 @@ class DiscordRPCThread(QThread):
 
     def stop(self):
         self._running = False
-        if self._sock:
-            try:
-                self._sock.close()
-            except OSError:
-                pass
+        self._close_sock()
+
+    def force_reconnect(self):
+        """Kick a possibly-hung connection loose so the run loop reconnects."""
+        self._close_sock()
+
+    def _close_sock(self):
+        sock = self._sock
+        if not sock:
+            return
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        try:
+            sock.close()
+        except OSError:
+            pass
 
     # --- thread entry ---
 
@@ -80,7 +93,7 @@ class DiscordRPCThread(QThread):
 
     # --- IPC socket ---
 
-    def _find_ipc_socket(self) -> str:
+    def _candidate_ipc_sockets(self) -> list[str]:
         runtime_dir = os.environ.get(
             "XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"
         )
@@ -89,19 +102,31 @@ class DiscordRPCThread(QThread):
             os.path.join(runtime_dir, "snap.discord"),
             os.path.join(runtime_dir, "app", "com.discordapp.Discord"),
         ]
+        paths = []
         for d in search_dirs:
             for i in range(10):
                 path = os.path.join(d, f"discord-ipc-{i}")
                 if os.path.exists(path):
-                    return path
-        raise FileNotFoundError(
-            "Discord IPC socket not found. Is Discord running?"
-        )
+                    paths.append(path)
+        return paths
 
     def _connect(self):
-        path = self._find_ipc_socket()
-        self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self._sock.connect(path)
+        paths = self._candidate_ipc_sockets()
+        if not paths:
+            raise FileNotFoundError(
+                "Discord IPC socket not found. Is Discord running?"
+            )
+        last_error: OSError | None = None
+        for path in paths:
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                sock.connect(path)
+                self._sock = sock
+                return
+            except OSError as e:
+                sock.close()
+                last_error = e
+        raise last_error
 
     def _send(self, opcode: int, payload: dict):
         body = json.dumps(payload).encode("utf-8")

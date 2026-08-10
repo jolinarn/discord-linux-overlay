@@ -42,9 +42,9 @@ def main():
             sys.exit(0)
 
     overlay = OverlayWindow(config)
-    tray = TrayIcon(overlay, config)
-
     rpc = DiscordRPCThread(config)
+    tray = TrayIcon(overlay, config, rpc)
+
     rpc.connected.connect(overlay.on_connected)
     rpc.disconnected.connect(overlay.on_disconnected)
     rpc.voice_channel.connect(overlay.on_voice_channel)
