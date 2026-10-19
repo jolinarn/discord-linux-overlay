@@ -109,20 +109,39 @@ def setup_layer_shell(widget, position: str = "bottom-left",
 
 
 def update_position(widget, position: str, offset_x: int = 10, offset_y: int = 10):
+    anchors = _POSITION_ANCHORS.get(position, _ANCHOR_BOTTOM | _ANCHOR_LEFT)
+    margins = _build_margins(position, offset_x, offset_y)
+    return _set_anchors_margins(widget, anchors, margins)
+
+
+def set_free_position(widget, x: int, y: int):
+    """Pin the surface at an arbitrary (x, y) via a top-left anchor + margins."""
+    return _set_anchors_margins(widget, _ANCHOR_TOP | _ANCHOR_LEFT,
+                                _CQMargins(x, y, 0, 0))
+
+
+def set_fill_screen(widget):
+    """Stretch the surface over the whole output (used while dragging)."""
+    return _set_anchors_margins(
+        widget, _ANCHOR_TOP | _ANCHOR_BOTTOM | _ANCHOR_LEFT | _ANCHOR_RIGHT,
+        _CQMargins(0, 0, 0, 0))
+
+
+def _set_anchors_margins(widget, anchors: int, margins: _CQMargins):
     lib, lsw = _get_layer_window(widget)
     if not lsw:
         return False
 
-    anchors = _POSITION_ANCHORS.get(position, _ANCHOR_BOTTOM | _ANCHOR_LEFT)
     fn = lib._ZN12LayerShellQt6Window10setAnchorsE6QFlagsINS0_6AnchorEE
     fn.argtypes = [ctypes.c_void_p, ctypes.c_int]
     fn(lsw, anchors)
 
-    margins = _build_margins(position, offset_x, offset_y)
     fn = lib._ZN12LayerShellQt6Window10setMarginsERK8QMargins
     fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     fn(lsw, ctypes.byref(margins))
 
+    # anchor/margin changes only reach the compositor on the next commit
+    widget.update()
     return True
 
 

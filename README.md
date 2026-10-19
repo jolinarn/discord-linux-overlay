@@ -13,7 +13,7 @@ Built with PyQt6. No Electron, no browser, no bloat.
 - **Speaking indicators** — green ring around avatar when someone talks
 - **X11 + Wayland** — works on both, with layer-shell support on KDE Plasma Wayland
 - **Click-through** — interact with your game right through the overlay
-- **Draggable** — unlock, drag anywhere on screen, lock back in place (X11)
+- **Draggable** — unlock, drag anywhere on screen, lock back in place (X11 and Wayland)
 - **Screen selection** — pick which monitor to display on (Wayland)
 - **Mute/deafen icons** — see who's muted or deafened at a glance
 - **Auto-hide** — appears when you join voice, disappears when you leave

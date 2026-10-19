@@ -1,4 +1,4 @@
-from PyQt6.QtCore import Qt, QPoint, QRectF, QTimer, pyqtSignal
+from PyQt6.QtCore import Qt, QPoint, QRect, QRectF, QSize, QTimer, pyqtSignal
 from PyQt6.QtGui import (
     QBrush,
     QColor,
@@ -7,6 +7,7 @@ from PyQt6.QtGui import (
     QPainterPath,
     QPen,
     QPixmap,
+    QRegion,
 )
 from PyQt6.QtWidgets import QApplication, QWidget
 
@@ -49,6 +50,11 @@ class OverlayWindow(QWidget):
         self._locked = True
         self._was_connected = False
         self._drag_pos: QPoint | None = None
+        # Wayland edit mode: while unlocked, the layer surface fills the
+        # screen and the panel is painted at _panel_pos so it can be dragged.
+        self._editing = False
+        self._edit_from_corner = False
+        self._panel_pos = QPoint(0, 0)
         self._setup_window()
 
     def _setup_window(self):
@@ -64,9 +70,14 @@ class OverlayWindow(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
 
         if self._wayland:
-            pos = self._config.get("position", "bottom-left")
-            ox = self._config.get("offset_x", 10)
-            oy = self._config.get("offset_y", 10)
+            wx = self._config.get("wayland_x")
+            wy = self._config.get("wayland_y")
+            if wx is not None and wy is not None:
+                pos, ox, oy = "top-left", wx, wy
+            else:
+                pos = self._config.get("position", "bottom-left")
+                ox = self._config.get("offset_x", 10)
+                oy = self._config.get("offset_y", 10)
             self._layer_shell = wayland.setup_layer_shell(
                 self, pos, ox, oy,
                 screen_name=self._config.get("screen", ""),
@@ -75,7 +86,9 @@ class OverlayWindow(QWidget):
         self._reposition()
 
     def setup_platform(self):
-        if self._wayland:
+        if self._editing:
+            self._update_edit_mask()
+        elif self._wayland:
             wayland.set_click_through(self)
         else:
             wid = int(self.winId())
@@ -83,6 +96,12 @@ class OverlayWindow(QWidget):
             x11.set_blur_behind(wid)
 
     def _reposition(self):
+        if self._editing:
+            self._clamp_panel()
+            self._update_edit_mask()
+            self.update()
+            return
+
         w = PANEL_WIDTH + 2 * MARGIN
         h = self._calculate_height()
         self.setFixedSize(w, h)
@@ -264,9 +283,14 @@ class OverlayWindow(QWidget):
         self._config["position"] = position
         self._config.pop("custom_x", None)
         self._config.pop("custom_y", None)
+        self._config.pop("wayland_x", None)
+        self._config.pop("wayland_y", None)
         from . import config as cfg_mod
         cfg_mod.save_config(self._config)
-        if self._layer_shell:
+        if self._editing:
+            self._panel_pos = self._corner_pos(self.width(), self.height())
+            self._reposition()
+        elif self._layer_shell:
             ox = self._config.get("offset_x", 10)
             oy = self._config.get("offset_y", 10)
             was_visible = self.isVisible()
@@ -296,7 +320,12 @@ class OverlayWindow(QWidget):
 
     def set_locked(self, locked: bool):
         self._locked = locked
-        if self._wayland:
+        if self._layer_shell:
+            if locked:
+                self._end_edit()
+            else:
+                self._begin_edit()
+        elif self._wayland:
             if locked:
                 wayland.set_click_through(self)
             else:
@@ -310,7 +339,81 @@ class OverlayWindow(QWidget):
         self.lock_changed.emit(locked)
         self.update()
 
+    # --- Wayland edit mode ---
+
+    def _panel_size(self) -> QSize:
+        return QSize(PANEL_WIDTH + 2 * MARGIN, self._calculate_height())
+
+    def _corner_pos(self, area_w: int, area_h: int) -> QPoint:
+        size = self._panel_size()
+        pos = self._config.get("position", "bottom-left")
+        ox = self._config.get("offset_x", 10)
+        oy = self._config.get("offset_y", 10)
+        x = ox if "left" in pos else area_w - size.width() - ox
+        y = oy if "top" in pos else area_h - size.height() - oy
+        return QPoint(x, y)
+
+    def _clamp_panel(self):
+        size = self._panel_size()
+        x = max(0, min(self._panel_pos.x(), self.width() - size.width()))
+        y = max(0, min(self._panel_pos.y(), self.height() - size.height()))
+        self._panel_pos = QPoint(x, y)
+
+    def _update_edit_mask(self):
+        win = self.windowHandle()
+        if win:
+            win.setMask(QRegion(QRect(self._panel_pos, self._panel_size())))
+
+    def _begin_edit(self):
+        wx = self._config.get("wayland_x")
+        wy = self._config.get("wayland_y")
+        if wx is not None and wy is not None:
+            self._panel_pos = QPoint(wx, wy)
+            self._edit_from_corner = False
+        else:
+            # corner position depends on the usable area, known after resize
+            self._edit_from_corner = True
+        self._editing = True
+        self.setMinimumSize(0, 0)
+        self.setMaximumSize(16777215, 16777215)
+        wayland.set_fill_screen(self)
+        self._update_edit_mask()
+
+    def _end_edit(self):
+        if not self._editing:
+            wayland.set_click_through(self)
+            return
+        self._editing = False
+        self._drag_pos = None
+        if self._config.get("wayland_x") is not None:
+            wayland.set_free_position(self, self._panel_pos.x(), self._panel_pos.y())
+        else:
+            wayland.update_position(
+                self,
+                self._config.get("position", "bottom-left"),
+                self._config.get("offset_x", 10),
+                self._config.get("offset_y", 10),
+            )
+        self._reposition()
+        wayland.set_click_through(self)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self._editing:
+            if self._edit_from_corner:
+                self._panel_pos = self._corner_pos(self.width(), self.height())
+                self._edit_from_corner = False
+            self._clamp_panel()
+            self._update_edit_mask()
+
     def mousePressEvent(self, event):
+        if self._editing:
+            local = event.position().toPoint()
+            panel = QRect(self._panel_pos, self._panel_size())
+            if event.button() == Qt.MouseButton.LeftButton and panel.contains(local):
+                self._drag_pos = local - self._panel_pos
+                event.accept()
+            return
         if self._layer_shell:
             return
         if not self._locked and event.button() == Qt.MouseButton.LeftButton:
@@ -318,6 +421,14 @@ class OverlayWindow(QWidget):
             event.accept()
 
     def mouseMoveEvent(self, event):
+        if self._editing:
+            if self._drag_pos is not None:
+                self._panel_pos = event.position().toPoint() - self._drag_pos
+                self._clamp_panel()
+                self._update_edit_mask()
+                self.update()
+                event.accept()
+            return
         if self._layer_shell:
             return
         if not self._locked and self._drag_pos is not None:
@@ -325,6 +436,15 @@ class OverlayWindow(QWidget):
             event.accept()
 
     def mouseReleaseEvent(self, event):
+        if self._editing:
+            if event.button() == Qt.MouseButton.LeftButton and self._drag_pos is not None:
+                self._drag_pos = None
+                self._config["wayland_x"] = self._panel_pos.x()
+                self._config["wayland_y"] = self._panel_pos.y()
+                from . import config as cfg_mod
+                cfg_mod.save_config(self._config)
+                event.accept()
+            return
         if self._layer_shell:
             return
         if not self._locked and event.button() == Qt.MouseButton.LeftButton:
@@ -345,8 +465,10 @@ class OverlayWindow(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        if self._editing:
+            p.translate(self._panel_pos)
 
-        panel = QRectF(MARGIN, MARGIN, PANEL_WIDTH, self.height() - 2 * MARGIN)
+        panel = QRectF(MARGIN, MARGIN, PANEL_WIDTH, self._calculate_height() - 2 * MARGIN)
         bg_path = QPainterPath()
         bg_path.addRoundedRect(panel, RADIUS, RADIUS)
         p.fillPath(bg_path, QBrush(BG_COLOR))
